@@ -1,0 +1,412 @@
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+\usepackage{cite}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{xcolor}
+\usepackage{url}
+\graphicspath{{../results/figures/}}
+\algrenewcommand\algorithmicrequire{\textbf{Input:}}
+\algrenewcommand\algorithmicensure{\textbf{Output:}}
+\newcommand{\T}{^{\top}}
+
+\begin{document}
+
+\title{Fast and Adaptive Low-Rank Image Compression:\\
+Randomized and Blockwise SVD versus a From-Scratch Truncated SVD}
+
+\author{\IEEEauthorblockN{Member 1, Member 2, Member 3 (Group XX)}
+\IEEEauthorblockA{STAT 4060J Final Project, UM-SJTU Joint Institute\\
+Shanghai, China}}
+
+\maketitle
+
+\begin{abstract}
+We study low-rank image compression with three algorithms implemented from
+scratch in R. The baseline computes the full singular value decomposition (SVD)
+through Householder tridiagonalisation and Wilkinson-shifted QR iteration and
+then truncates it to rank~$k$. Option~A, a randomized SVD, finds the dominant
+subspace with a random sketch and power iterations; Option~C splits the image
+into blocks and distributes a fixed storage budget over blocks with a greedy
+rule driven by their singular values. On 24-bit Kodak and USC-SIPI test images
+converted to grayscale, our SVD matches LAPACK to $10^{-13}$ in the leading
+singular values. At 10\% storage the randomized SVD loses at most 0.07\,dB of
+PSNR while running 18--39$\times$ faster, and its cost grows with exponent 1.3
+in the image side instead of 2.6. The adaptive block method gains 0.4--2.7\,dB
+over the optimal whole-image rank-$k$ approximation at 10\% storage, at the
+price of mild block seams and a minimum budget below which it breaks down.
+\end{abstract}
+
+\begin{IEEEkeywords}
+singular value decomposition, image compression, randomized algorithms,
+low-rank approximation, rate allocation
+\end{IEEEkeywords}
+
+% ===========================================================================
+\section{Introduction}
+
+A grayscale image is a matrix $A\in\mathbb{R}^{m\times n}$. Its SVD
+$A=\sum_i \sigma_i u_i v_i\T$ orders rank-one layers by importance, and natural
+images concentrate most of their energy in the first few dozen layers.
+Keeping $k$ layers stores $(m+n)k$ numbers instead of $mn$
+\cite{stat4060slides}. By the Eckart--Young theorem \cite{eckart1936} the
+truncated SVD $A_k$ is the best rank-$k$ approximation in both the spectral and
+the Frobenius norm. It has two weaknesses that motivate this project:
+\begin{enumerate}
+\item \emph{Cost.} Computing the SVD and then discarding all but $k$ components
+costs $O(mn\min(m,n))$ regardless of $k$.
+\item \emph{Uniformity.} One global rank treats smooth sky and detailed feathers
+alike, so storage is not spent where the error is.
+\end{enumerate}
+We address (1) with the randomized SVD of \cite{erichson2019rsvd,halko2011finding}
+(Option~A) and (2) with blockwise SVD and adaptive rank allocation (Option~C).
+All three methods share one evaluation protocol: equal storage, the same
+images, and timings that include every stage.
+
+% ===========================================================================
+\section{Methods}
+
+\subsection{Baseline: truncated SVD from scratch}
+
+Only matrix arithmetic is used; \texttt{svd()}, \texttt{qr()} and
+\texttt{eigen()} are never called (Algorithm~\ref{alg:tsvd}). Following
+Lectures 11--13 we decompose the smaller Gram matrix $S=A\T A$ (or $AA\T$).
+Phase~1 reduces $S$ to tridiagonal $T=Q\T SQ$ with $n-2$ Householder reflectors,
+applied as a rank-two update $S_{22}\leftarrow S_{22}-uq\T-qu\T$ with
+$q=2w-2(u\T w)u$, $w=S_{22}u$. Phase~2 runs implicit symmetric QR steps with a
+Wilkinson shift \cite{golub2013matrix}: one Givens rotation creates a bulge that $n-1$ further rotations
+chase off the band, and every rotation is accumulated into the eigenvector
+matrix. Off-diagonal entries below
+$\varepsilon(|a_i|+|a_{i+1}|)$ are set to zero (deflation), which splits the
+problem. Finally $\sigma_i=\sqrt{\lambda_i}$ and $u_i=Av_i/\sigma_i$.
+Forming $A\T A$ squares the condition number (Lecture~15, \cite{trefethen1997}), so tiny singular
+values lose relative accuracy; the leading ones that compression keeps do not.
+
+\begin{algorithm}[t]
+\caption{Truncated SVD (baseline)}\label{alg:tsvd}
+\begin{algorithmic}[1]
+\Require $A\in\mathbb{R}^{m\times n}$ ($m\ge n$, else transpose), rank $k$
+\State $S\gets A\T A$
+\State $(T,Q)\gets$ Householder tridiagonalisation of $S$
+\Repeat \Comment{implicit QR sweep on active window}
+  \State deflate negligible $T_{i+1,i}$; pick window $[\ell,h]$
+  \State $\mu\gets$ Wilkinson shift of $T_{h-1:h,\,h-1:h}$
+  \State Givens rotations $G_\ell,\dots,G_{h-1}$ (bulge chase); $Q\gets QG_i$
+\Until{$T$ diagonal}
+\State $\sigma_i\gets\sqrt{T_{ii}}$ (sorted), $V\gets Q$, $u_i\gets Av_i/\sigma_i$
+\State \Return $U_{:,1:k},\ \sigma_{1:k},\ V_{:,1:k}$
+\end{algorithmic}
+\end{algorithm}
+
+\subsection{Option A: randomized SVD}
+
+If $\Omega\in\mathbb{R}^{n\times\ell}$ is Gaussian with $\ell=k+p$, the range of
+$A\Omega$ captures the dominant left singular subspace of $A$
+\cite{halko2011finding}. With an orthonormal basis $Q$ of $A\Omega$, the small
+matrix $B=Q\T A\in\mathbb{R}^{\ell\times n}$ carries the information needed for
+$A\approx QB$. Power iterations replace $A$ by $(AA\T)^qA$, whose singular values
+$\sigma_i^{2q+1}$ decay much faster; re-orthonormalising after every product
+keeps this stable \cite{erichson2019rsvd} (Algorithm~\ref{alg:rsvd}). Random
+projection, power iterations, projection and lifting are ours. For QR and the
+small SVD the course rules allow library routines; to keep the timing
+comparison fair we report both our own routines (default) and LAPACK.
+Defaults are $p=10$, $q=2$.
+
+\begin{algorithm}[t]
+\caption{Randomized SVD (Option A)}\label{alg:rsvd}
+\begin{algorithmic}[1]
+\Require $A$, rank $k$, oversampling $p$, power iterations $q$
+\State $\Omega\gets$ $n\times(k+p)$ standard Gaussian
+\State $Q\gets\mathrm{orth}(A\Omega)$
+\For{$i=1,\dots,q$}
+  \State $Z\gets\mathrm{orth}(A\T Q)$;\quad $Q\gets\mathrm{orth}(AZ)$
+\EndFor
+\State $B\gets Q\T A$;\quad $B=\tilde U\,\mathrm{diag}(\sigma)\,V\T$
+\State \Return $(Q\tilde U)_{:,1:k},\ \sigma_{1:k},\ V_{:,1:k}$
+\end{algorithmic}
+\end{algorithm}
+
+\subsection{Option C: blockwise SVD with adaptive rank allocation}
+
+The image is split into non-overlapping $b\times b$ blocks $A_j$ (edge blocks
+may be smaller) and each block is decomposed with our SVD. A block of size
+$m_j\times n_j$ kept at rank $r_j$ costs $r_j(m_j+n_j)$ numbers, and every
+block also stores its rank, so for a budget $\mathcal{B}$
+\begin{equation}
+\textstyle\sum_j r_j(m_j+n_j)+N_{\text{blocks}}\le\mathcal{B}.
+\end{equation}
+The squared error is $\sum_j\sum_{i>r_j}\sigma_{j,i}^2$. Adding component $i$ to
+block $j$ removes $\sigma_{j,i}^2$ at cost $m_j+n_j$. The \emph{adaptive} rule
+ranks all candidates by $\sigma_{j,i}^2/(m_j+n_j)$ and takes them greedily until
+the budget is spent (Algorithm~\ref{alg:block}). Since $\sigma_{j,i}$ decreases
+in $i$ and the cost is constant within a block, each block automatically
+receives a prefix $1..r_j$ of its components, and the greedy choice is optimal
+up to one item (a knapsack with concave returns). The \emph{uniform} rule gives
+every block the largest common rank within the budget and serves as an
+ablation. For comparison with the baseline we set $\mathcal{B}=k(m+n)$, the
+storage of a whole-image rank-$k$ SVD. The result is not a global rank-$k$
+matrix, so it is not bound by the Eckart--Young error.
+
+\begin{algorithm}[t]
+\caption{Adaptive block SVD (Option C)}\label{alg:block}
+\begin{algorithmic}[1]
+\Require $A$, block size $b$, budget $\mathcal{B}$
+\State split $A$ into blocks $A_j$; SVD of each block
+\State $C\gets\{(j,i,\ \sigma_{j,i}^2/(m_j+n_j))\}$ sorted decreasingly
+\State $R\gets\mathcal{B}-N_{\text{blocks}}$;\quad $r_j\gets0$
+\For{$(j,i,\cdot)\in C$ \textbf{while} $R\ge m_j+n_j$}
+  \State $r_j\gets r_j+1$;\quad $R\gets R-(m_j+n_j)$
+\EndFor
+\State \Return rank-$r_j$ factors of every block
+\end{algorithmic}
+\end{algorithm}
+
+\subsection{Complexity}
+
+Table~\ref{tab:complexity} summarises the cost with $\ell=k+p$ and
+$m\ge n$. Storage is counted in numbers at one precision (double, 8\,bytes),
+with $\sigma_i$ folded into $v_i$ as in Lecture~16.
+
+\begin{table}[!t]
+\centering
+\caption{Time and working memory ($\ell=k+p$, $m\ge n$)}\label{tab:complexity}
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}lll@{}}
+\toprule
+Method & Time & Working memory \\
+\midrule
+Truncated SVD & $O(mn^2+n^3)$ & $O(mn+n^2)$\\
+Randomized SVD & $O((q{+}1)\,mn\ell+(m{+}n)\ell^2)$ & $O(mn+(m{+}n)\ell)$\\
+Block SVD & $O(mnb)$ & $O(mn)$\\
+\bottomrule
+\end{tabular}\\[3pt]
+\footnotesize Stored numbers: $k(m+n)$ for the first two;
+$\sum_j r_j(m_j+n_j)+N_{\text{blocks}}$ for block SVD.
+\end{table}
+
+% ===========================================================================
+\section{Experimental setup}
+
+\emph{Data.} The Kodak Lossless True Color Image Suite \cite{kodak} (24 photos,
+$768\times512$) and the USC-SIPI Miscellaneous volume \cite{sipi} (Mandrill
+$512\times512$; Airplane and Man, $1024\times1024$). Images are converted to
+grayscale ($0.299R+0.587G+0.114B$) with intensities in $[0,1]$.
+
+\emph{Metrics.} Reconstructed images; relative Frobenius error
+$\|A-\hat A\|_F/\|A\|_F$; PSNR $=10\log_{10}(1/\mathrm{MSE})$; relative
+spectral error $\|A-\hat A\|_2/\|A\|_2$ (power method); storage ratio
+$(m+n)k/(mn)$; wall-clock time of the complete call, median of three runs
+(one run above $512^2$).
+
+\emph{Environment.} R~4.3.3, reference BLAS/LAPACK, Intel Xeon 2.1\,GHz,
+2 cores. Code, data and scripts are in the submission; every figure is produced
+by \texttt{experiments/0*.R}.
+
+% ===========================================================================
+\section{Results}
+
+\subsection{Baseline correctness}
+
+On three Kodak images the first 100 singular values agree with LAPACK
+(\texttt{base::svd}, used for validation only) to a relative
+$2\times10^{-13}$, and reconstruction errors match to all printed digits. The
+measured spectral error of $A_k$ equals $\sigma_{k+1}/\sigma_1$ to four
+digits (e.g.\ $0.008685$ vs.\ $0.008686$ at $k=50$ on kodim23), confirming
+Eckart--Young. The shifted QR iteration needs $621$ sweeps for $n=512$ and
+$1242$ for $n=1024$, i.e.\ about $1.2$ sweeps per eigenvalue, the fast
+convergence expected from the Wilkinson shift. Fig.~\ref{fig:baseline} shows
+the typical quality--storage trade-off: smooth images (kodim23) reach 33\,dB at
+16\% storage, the textured mountain stream (kodim13) only 22\,dB.
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=\columnwidth]{baseline_kodim13.png}
+\caption{Baseline on kodim13: original and rank $k=5,10,20,50,100$
+(storage 1.6\%--33\%).}
+\label{fig:baseline}
+\end{figure}
+
+\subsection{Option A: accuracy versus speed}
+
+Fig.~\ref{fig:rsvd} shows the relative Frobenius error of the randomized SVD
+above the baseline over 10 seeds. Without power iterations the loss is large
+(12--66\% on kodim23, 13--36\% on kodim13) because image spectra decay slowly, so the sketch mixes in
+trailing directions. One power iteration cuts the loss to at most 4.2\% (kodim23)
+and 5.5\% (kodim13), two to at most 1.0\% and 1.7\%. The seed-to-seed standard deviation of PSNR
+is at most 0.012\,dB for $q=2$, so the method is effectively deterministic in
+quality. Oversampling helps too: at $k=50,q=2$ the excess falls from 2.8\%
+($p=0$) to 0.64\% ($p=10$) and 0.009\% ($p=40$).
+
+\begin{figure*}[!t]
+\centering
+\includegraphics[width=\textwidth]{rsvd_excess_error.png}
+\caption{Option A: relative error above the baseline (\%, log scale) versus
+rank, mean $\pm$ sd over 10 seeds, for $q=0,1,2$ power iterations ($p=10$).}
+\label{fig:rsvd}
+\end{figure*}
+
+The baseline costs $4.0$\,s on kodim23 independently of $k$, because the full
+SVD is always computed (Fig.~\ref{fig:rsvdtime}). The randomized SVD with our
+own QR and small SVD needs $0.04$\,s at $k=5$, $0.31$\,s at $k=50$ and $0.87$\,s
+at $k=100$ (4.6--96$\times$ faster); with LAPACK routines for those two steps
+it is a further 1.4--3.2$\times$ faster and beats even LAPACK's full SVD
+($0.72$\,s) at every $k$. The cost grows roughly linearly in $k$, as predicted.
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=\columnwidth]{rsvd_time_vs_k.png}
+\caption{Runtime versus rank on kodim23 ($512\times768$).}
+\label{fig:rsvdtime}
+\end{figure}
+
+\subsection{Option C: quality at equal storage}
+
+Fig.~\ref{fig:blockpsnr} compares the methods at equal storage with $b=64$.
+From about 6\% storage ($k\ge20$) the adaptive block method is better than the
+whole-image optimum on all four images, by up to 4.9\,dB (kodim03, $k=100$:
+$39.4$ vs.\ $34.5$\,dB) and 4.1\,dB on kodim23. Below that budget it loses.
+The uniform rule is \emph{worse} than the baseline on kodim23 by
+1.8--3.6\,dB and within $\pm0.5$\,dB elsewhere: splitting
+alone does not help; the gain comes from allocation. Fig.~\ref{fig:rankmap}
+shows why: with the budget of a rank-30 SVD and $b=32$, the 384 blocks receive
+ranks 1--10 with median~1, and the high ranks go to the eyes and the
+black-and-white facial stripes.
+
+\begin{figure*}[!t]
+\centering
+\includegraphics[width=0.78\textwidth]{block_psnr_vs_storage.png}
+\caption{Option C: PSNR versus storage ratio for the baseline and for uniform
+and adaptive block SVD ($b=64$) at identical budgets.}
+\label{fig:blockpsnr}
+\end{figure*}
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=\columnwidth]{block_rank_map.png}
+\caption{Ranks chosen by the adaptive rule ($b=32$, budget of a rank-30 SVD).}
+\label{fig:rankmap}
+\end{figure}
+
+\emph{Block size and overhead.} Fig.~\ref{fig:blocksize} plots the PSNR gain
+over the baseline. Small blocks adapt more finely and win at large budgets, but
+they need more budget before they work at all: every block pays one number of
+metadata and at least $m_j+n_j$ numbers for rank~1. For $b=64$ on
+$768\times512$ this minimum is $96\cdot129=12{,}384$ numbers, about the budget
+of a rank-10 SVD; at the rank-5 budget 47 of the 96 blocks get rank~0 and PSNR
+collapses to 12.5\,dB (baseline 22.8\,dB). $b=128$ is the only size that does
+not lose at the rank-10 budget; $b=64$ is best around 6--10\% storage and
+$b=32$ above about 16\%.
+
+\begin{figure*}[!t]
+\centering
+\includegraphics[width=\textwidth]{block_size_effect.png}
+\caption{PSNR gain of adaptive block SVD over the baseline for four block sizes.
+Values below $-8$\,dB (rank-0 blocks) are clipped.}
+\label{fig:blocksize}
+\end{figure*}
+
+\emph{Block artifacts.} Fig.~\ref{fig:zoom} zooms into kodim23 at the rank-30
+budget. The adaptive method keeps the eye and stripes sharp (32.7\,dB vs.\
+30.0\,dB) but shows faint seams on smooth blocks that received rank~1. We
+quantify this with the ratio of the MSE on pixels adjacent to block boundaries
+to the MSE inside blocks: it is 0.89--1.06 for the baseline (no blocks), median
+1.13 for uniform and 1.19 for adaptive blocks with $b=64$, i.e.\ errors are
+about 20\% larger at seams.
+
+\begin{figure*}[!t]
+\centering
+\includegraphics[width=\textwidth]{block_zoom.png}
+\caption{Crop of kodim23 at equal storage (rank-30 budget, $b=64$). PSNR of the
+whole image in brackets.}
+\label{fig:zoom}
+\end{figure*}
+
+\subsection{Scaling with image size}
+
+Fig.~\ref{fig:scaling} times all methods on centre crops $n\times n$ of a
+$1024\times1024$ image ($k=50$). At $n=1024$ the baseline takes $22.7$\,s,
+the block method $7.2$\,s and the randomized SVD $0.56$\,s ($40\times$ faster
+than the baseline). Fitted log--log slopes are $2.6$ (baseline), $2.0$
+(block), $1.3$ (randomized, ours), $1.9$ (randomized, LAPACK) and $3.1$
+(LAPACK full SVD). They match the predicted orders $n^3$, $n^2b$ and $n^2k$;
+our own codes sit below their asymptotic slopes because R's per-call overhead
+($O(n^2)$ Givens rotations, $O(\ell)$ Householder steps) still dominates the
+floating-point work at these sizes. Peak working memory at $n=1024$ is about
+32\,MB for the baseline ($A$, $A\T A$, eigenvectors, $U$), 24\,MB for the block
+method (all block factors are kept so that budgets can be changed cheaply) and
+10\,MB for the randomized SVD.
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=\columnwidth]{scaling_time.png}
+\caption{Runtime versus image side $n$ (log--log); slopes fitted for $n\ge256$.}
+\label{fig:scaling}
+\end{figure}
+
+\subsection{Summary at 10\% storage}
+
+Table~\ref{tab:summary} lists all methods on six images with $k$ chosen so
+that $(m+n)k/(mn)\approx10\%$. The randomized SVD reproduces the baseline to
+within 0.07\,dB at 18--39$\times$ less time; adaptive blocks win on every image
+(+0.45 to +2.72\,dB) and are faster than the baseline but slower than the
+randomized SVD; uniform blocks lose on every image.
+
+\begin{table}[!t]
+\centering
+\caption{PSNR (dB) and time (s) at about 10\% storage}\label{tab:summary}
+\setlength{\tabcolsep}{3.2pt}
+\begin{tabular}{@{}lrrrrrr@{}}
+\toprule
+& \multicolumn{2}{c}{Truncated} & \multicolumn{2}{c}{Randomized} &
+\multicolumn{1}{c}{Uniform} & \multicolumn{1}{c}{Adaptive}\\
+Image & PSNR & time & PSNR & time & PSNR & PSNR\\
+\midrule
+kodim03  & 29.06 & 3.5 & 29.04 & 0.18 & 28.93 & \textbf{30.81}\\
+kodim08  & 20.95 & 4.2 & 20.92 & 0.19 & 20.82 & \textbf{21.75}\\
+kodim13  & 20.57 & 3.8 & 20.50 & 0.17 & 20.46 & \textbf{21.24}\\
+kodim23  & 30.19 & 3.1 & 30.16 & 0.17 & 28.24 & \textbf{32.91}\\
+mandrill & 21.21 & 3.5 & 21.15 & 0.10 & 21.11 & \textbf{21.66}\\
+airplane & 33.26 & 23.1 & 33.22 & 0.60 & 32.62 & \textbf{34.01}\\
+\bottomrule
+\end{tabular}\\[2pt]
+\footnotesize Block methods: $b=64$, time 1.7--2.6\,s (7.5\,s for airplane).
+Randomized: mean of 5 seeds.
+\end{table}
+
+% ===========================================================================
+\section{Discussion}
+
+\emph{Which method when?} If speed matters, or the image is large, the
+randomized SVD is the clear choice: it keeps the same output format and storage
+as the baseline and loses almost nothing once $q\ge1$. If storage is the
+binding constraint and the budget is moderate (above roughly 6\%), adaptive
+block SVD gives the best quality for the same number of stored values,
+especially for images that mix smooth and detailed regions (kodim23: +2.7\,dB).
+The baseline remains the reference: it is optimal among rank-$k$ matrices and
+is needed to validate the others.
+
+\emph{Limitations.} (i) Timings reflect interpreted R; absolute numbers would
+shrink with compiled code, but the ordering and growth rates are robust.
+(ii) The baseline's $A\T A$ route is inaccurate for tiny singular values; a
+Golub--Kahan bidiagonalisation (Lecture~15) would avoid this. (iii) Blocks with
+rank above $m_jn_j/(m_j+n_j)$ would be cheaper stored raw; the allocator could
+use that fallback. (iv) We compress grayscale only; colour images could be
+treated per channel or in a decorrelated colour space.
+
+% ===========================================================================
+\section{Conclusion}
+
+We implemented a complete from-scratch SVD and two improvements for low-rank
+image compression. Randomized SVD turns the $O(n^3)$ cost of the baseline into
+a cost that grows like $n^2k$ with a quality loss below 0.1\,dB, and adaptive
+block allocation beats the Eckart--Young optimum of a single global rank at
+equal storage by up to 2.7\,dB at 10\% storage. A Shiny dashboard lets users
+explore all three methods on the same data.
+
+\bibliographystyle{IEEEtran}
+\bibliography{refs}
+
+\end{document}
