@@ -1,0 +1,15 @@
+# Shiny cache (recomputed automatically)
+results/cache/
+# LaTeX build files
+report/*.aux
+report/*.log
+report/*.bbl
+report/*.blg
+report/*.out
+report/*.fls
+report/*.fdb_latexmk
+# OS / editor
+.DS_Store
+.Rhistory
+.RData
+.Rproj.user/
