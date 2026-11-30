@@ -1,0 +1,6 @@
+"method","slope","theory"
+"tsvd",2.63033849606293,"3"
+"rsvd",1.28728779094871,"2 (k fixed)"
+"block_adaptive",1.98124189808797,"2 (b fixed)"
+"rsvd_lapack",1.94253924700574,"2 (k fixed)"
+"svd_lapack",3.08615212668883,"3"

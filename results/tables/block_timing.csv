@@ -1,0 +1,21 @@
+"image","method","seconds"
+"kodim23","block SVDs, b = 16",2.817
+"kodim23","block SVDs, b = 32",2.603
+"kodim23","block SVDs, b = 64",2.476
+"kodim23","block SVDs, b = 128",2.642
+"kodim23","whole-image SVD (baseline)",3.454
+"kodim03","block SVDs, b = 16",2.718
+"kodim03","block SVDs, b = 32",2.784
+"kodim03","block SVDs, b = 64",2.595
+"kodim03","block SVDs, b = 128",2.728
+"kodim03","whole-image SVD (baseline)",3.587
+"kodim13","block SVDs, b = 16",3.002
+"kodim13","block SVDs, b = 32",2.606
+"kodim13","block SVDs, b = 64",2.71
+"kodim13","block SVDs, b = 128",2.68
+"kodim13","whole-image SVD (baseline)",3.852
+"mandrill","block SVDs, b = 16",2.36800000000001
+"mandrill","block SVDs, b = 32",1.985
+"mandrill","block SVDs, b = 64",1.568
+"mandrill","block SVDs, b = 128",2.18000000000001
+"mandrill","whole-image SVD (baseline)",3.51799999999999
