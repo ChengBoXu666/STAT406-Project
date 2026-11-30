@@ -1,6 +1,7 @@
 # STAT 4060 Project — Low-rank Image Compression
 
-Topic 2 (image compression and low-rank representation), team of three.
+Topic 2 (image compression and low-rank representation).
+Authors: Yu Ma, Chengbo Xu, Yihao Ma.
 Baseline truncated SVD + Option A (randomized SVD) + Option C (blockwise SVD
 with adaptive rank allocation). Everything is implemented in R; the algorithm
 code and the Shiny dashboard code are kept separate.
